@@ -1,0 +1,8 @@
+{
+  "workspaceId": "7bfa501d-3ff0-409f-ba45-3cd77f6e0996",
+  "defaultEnvironment": "dev",
+  "gitBranchToEnvironmentMapping": {
+    "main": "prod",
+    "staging": "staging"
+  }
+}

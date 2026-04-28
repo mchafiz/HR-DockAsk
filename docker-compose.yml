@@ -1,0 +1,110 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    user: postgres
+    environment:
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - ./seed-admin.sql:/docker-entrypoint-initdb.d/02-seed-admin.sql:ro
+    networks:
+      - db-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  minio:
+    image: quay.io/minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_PASSWORD}
+    volumes:
+      - miniodata:/data
+    networks:
+      - storage-net
+    ports:
+      - "9000:9000"
+      - "9001:9001"   # MinIO console
+
+  backend-ai:
+    build:
+      context: ./backend-ai
+    environment:
+      DATABASE_URL: postgresql://${DB_USER}:${DB_PASSWORD}@postgres:5432/${DB_NAME}
+      # LM Studio runs on host Mac — Podman uses host.containers.internal
+      LLM_BASE_URL: ${LLM_BASE_URL:-http://host.containers.internal:1234/v1}
+      LLM_MODEL: ${LLM_MODEL:-local-model}
+      MINIO_ENDPOINT: minio
+      MINIO_PORT: "9000"
+      MINIO_ACCESS_KEY: ${MINIO_USER}
+      MINIO_SECRET_KEY: ${MINIO_PASSWORD}
+      MINIO_BUCKET: ${MINIO_BUCKET:-documents}
+    volumes:
+      - hf-cache:/root/.cache/huggingface  # persist embedding model download
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - db-net
+      - storage-net
+      - api-net
+
+  backend-api:
+    build:
+      context: ./backend-api
+    environment:
+      DATABASE_URL: postgresql://${DB_USER}:${DB_PASSWORD}@postgres:5432/${DB_NAME}
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_EXPIRY: ${JWT_EXPIRY:-7d}
+      MINIO_ENDPOINT: minio
+      MINIO_PORT: "9000"
+      MINIO_ACCESS_KEY: ${MINIO_USER}
+      MINIO_SECRET_KEY: ${MINIO_PASSWORD}
+      MINIO_BUCKET: ${MINIO_BUCKET:-documents}
+      MINIO_PUBLIC_URL: ${MINIO_PUBLIC_URL:-http://localhost:9000}
+      AI_SERVICE_URL: http://backend-ai:8000
+      FRONTEND_URL: https://hrdockask.com
+    depends_on:
+      postgres:
+        condition: service_healthy
+      backend-ai:
+        condition: service_started
+    networks:
+      - db-net
+      - storage-net
+      - api-net
+      - frontend-net
+    ports:
+      - "3003:3001"
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: /api
+        BACKEND_URL: http://backend-api:3001
+    networks:
+      - frontend-net
+    ports:
+      - "3004:3000"
+    depends_on:
+      - backend-api
+
+networks:
+  db-net:
+  storage-net:
+  api-net:
+  frontend-net:
+
+volumes:
+  pgdata:
+  miniodata:
+  hf-cache:
